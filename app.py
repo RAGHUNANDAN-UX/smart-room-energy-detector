@@ -1,514 +1,350 @@
-import random
+"""Smart Room Energy Waste Detector (no camera / no OpenCV).
 
-import altair as alt
+Core rule from the slides: a room at or below THRESHOLD % occupancy is wasting
+energy; waste kW = load kW x (100 - occupancy%) / 100.
+"""
+import html
+import io
+import numpy as np
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(
-    page_title="Smart Room Energy Waste Detector",
-    page_icon="⚡",
-    layout="wide",
-)
-
-st.markdown(
-    """
-    <style>
-    :root {
-        --orange: #d66b2e;
-        --orange-dark: #ad4d1e;
-        --orange-soft: #f9e8d9;
-        --ink: #33261e;
-        --muted: #76665a;
-        --line: #f0dfcf;
-        --paper: #fff9f3;
-    }
-
-    .stApp {
-        background:
-            radial-gradient(ellipse at 92% 0%, rgba(251, 191, 131, .2), transparent 34rem),
-            var(--paper);
-        color: var(--ink);
-    }
-
-    .stApp header[data-testid="stHeader"] {
-        background: rgba(255, 249, 243, .82);
-    }
-
-    [data-testid="stAppViewContainer"] .main .block-container {
-        max-width: 1440px;
-        padding-top: 2rem;
-        padding-bottom: 3rem;
-    }
-
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #fff2e5 0%, #fff8f1 100%);
-        border-right: 1px solid var(--line);
-    }
-
-    [data-testid="stSidebar"] h1,
-    [data-testid="stSidebar"] label {
-        color: var(--ink);
-    }
-
-    h1, h2, h3 {
-        color: var(--ink);
-        letter-spacing: -.025em;
-    }
-
-    [data-testid="stMarkdownContainer"] h4 {
-        color: var(--orange-dark) !important;
-        font-size: .82rem;
-        font-weight: 750;
-        letter-spacing: .11em;
-        text-transform: uppercase;
-    }
-
-    .creator-badge {
-        display: inline-flex;
-        align-items: center;
-        gap: .55rem;
-        margin: .55rem 0 .25rem;
-        padding: .5rem .85rem;
-        border: 1px solid rgba(173, 77, 30, .2);
-        border-radius: 999px;
-        background: linear-gradient(135deg, #fff4e9, #ffffff);
-        box-shadow: 0 5px 14px rgba(104, 67, 37, .08), inset 0 1px 0 white;
-        color: var(--muted);
-        font-size: .83rem;
-        animation: card-enter .55s cubic-bezier(.2, .75, .25, 1) both;
-        transition: transform .2s ease, box-shadow .2s ease;
-    }
-
-    .creator-badge:hover {
-        transform: translateY(-2px) scale(1.015);
-        box-shadow: 0 9px 20px rgba(104, 67, 37, .13), inset 0 1px 0 white;
-    }
-
-    .creator-badge strong {
-        color: var(--orange-dark);
-        font-size: .96rem;
-        letter-spacing: .015em;
-    }
-
-    [data-testid="stMetric"] {
-        position: relative;
-        overflow: hidden;
-        transform-style: preserve-3d;
-        padding: 1.15rem 1.25rem;
-        border: 1px solid var(--line);
-        border-radius: 18px;
-        background: linear-gradient(145deg, rgba(255, 255, 255, .98), rgba(255, 247, 238, .94));
-        box-shadow: 0 10px 24px rgba(104, 67, 37, .08), inset 0 1px 0 rgba(255, 255, 255, .95);
-        animation: card-enter .55s cubic-bezier(.2, .75, .25, 1) both;
-        transition: transform .24s ease, box-shadow .24s ease, border-color .24s ease;
-    }
-
-    [data-testid="stMetric"]::before {
-        position: absolute;
-        top: 0;
-        left: 1.25rem;
-        right: 1.25rem;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, rgba(214, 107, 46, .42), transparent);
-        content: "";
-    }
-
-    [data-testid="stMetric"]:hover {
-        transform: perspective(900px) rotateX(1deg) translateY(-4px);
-        border-color: rgba(214, 107, 46, .35);
-        box-shadow: 0 18px 34px rgba(104, 67, 37, .13), inset 0 1px 0 white;
-    }
-
-    [data-testid="stMetricLabel"] {
-        color: var(--muted);
-        font-weight: 600;
-    }
-
-    [data-testid="stMetricValue"] {
-        color: var(--orange-dark);
-        font-weight: 750;
-    }
-
-    [data-testid="stTabs"] [role="tablist"] {
-        gap: .4rem;
-        border-bottom: 1px solid var(--line);
-    }
-
-    [data-testid="stTabs"] button[role="tab"] {
-        border-radius: 12px 12px 0 0;
-        color: var(--muted);
-        font-weight: 650;
-    }
-
-    [data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
-        color: var(--orange-dark);
-        border-bottom-color: var(--orange);
-    }
-
-    .stButton > button,
-    [data-testid="stFormSubmitButton"] > button {
-        min-height: 2.7rem;
-        border: 1px solid #bd5925;
-        border-radius: 12px;
-        background: linear-gradient(145deg, #df7838, #c45b26);
-        color: white;
-        font-weight: 700;
-        box-shadow: 0 4px 0 #9e451b, 0 9px 18px rgba(173, 77, 30, .2), inset 0 1px 0 rgba(255, 255, 255, .28);
-        transition: transform .18s ease, box-shadow .18s ease, filter .18s ease;
-    }
-
-    .stButton > button:hover,
-    [data-testid="stFormSubmitButton"] > button:hover {
-        border-color: var(--orange-dark);
-        color: white;
-        filter: brightness(1.03);
-        transform: translateY(-2px);
-        box-shadow: 0 6px 0 #9e451b, 0 13px 24px rgba(173, 77, 30, .25), inset 0 1px 0 rgba(255, 255, 255, .3);
-    }
-
-    .stButton > button:active,
-    [data-testid="stFormSubmitButton"] > button:active {
-        transform: translateY(2px);
-        box-shadow: 0 1px 0 #9e451b, 0 4px 10px rgba(173, 77, 30, .16);
-    }
-
-    .stButton > button:focus-visible,
-    [data-testid="stFormSubmitButton"] > button:focus-visible {
-        outline: 3px solid rgba(232, 121, 50, .35);
-        outline-offset: 2px;
-    }
-
-    input, textarea, [data-baseweb="select"] > div {
-        border-radius: 10px !important;
-    }
-
-    [data-testid="stSlider"] [role="slider"] {
-        background-color: var(--orange);
-        border-color: var(--orange);
-    }
-
-    [data-testid="stDataFrame"],
-    [data-testid="stDataEditor"] {
-        border: 1px solid var(--line);
-        border-radius: 14px;
-        overflow: hidden;
-    }
-
-    [data-testid="stAlert"] {
-        border-radius: 14px;
-    }
-
-    [data-testid="stCaptionContainer"] {
-        color: var(--muted);
-    }
-
-    hr {
-        border-color: var(--line);
-    }
-
-    @keyframes card-enter {
-        from {
-            opacity: 0;
-            transform: translateY(12px) scale(.985);
-        }
-        to {
-            opacity: 1;
-            transform: translateY(0) scale(1);
-        }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        *, *::before, *::after {
-            scroll-behavior: auto !important;
-            animation-duration: .01ms !important;
-            animation-iteration-count: 1 !important;
-            transition-duration: .01ms !important;
-        }
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-# ----------------------------------------------------------------------------
-# Core logic (same rule as the ideathon code)
-#   if occupancy > threshold  -> efficient, waste = 0
-#   else                      -> waste = power * (1 - occupancy/100)
-# ----------------------------------------------------------------------------
-DEFAULT_ROOMS = pd.DataFrame(
-    {
-        "Room": ["Seminar Hall", "CSE Lab", "Room 102", "Library", "Auditorium"],
-        "Power (kW)": [20.0, 11.0, 8.0, 14.0, 30.0],
-    }
-)
-
-COLORS = {"Wasting": "#d66b2e", "Efficient": "#31916f"}
+HOURS = list(range(8, 18))  # 8:00 to 17:00, one step per hour
 
 
-def analyse(rooms: pd.DataFrame, occ: dict, threshold: int, tariff: float) -> pd.DataFrame:
-    rows = []
-    for _, r in rooms.iterrows():
-        name, kw = r["Room"], float(r["Power (kW)"])
-        p = int(occ.get(name, 0))
-        waste = 0.0 if p > threshold else kw * (1 - p / 100)
-        rows.append(
-            {
-                "room": name,
-                "power": kw,
-                "occupancy": p,
-                "waste_kw": waste,
-                "cost_hr": round(waste * tariff, 2),
-                "status": "Wasting" if p <= threshold else "Efficient",
-            }
-        )
-    return pd.DataFrame(rows)
+# ------------------------------------------------------------------ logic ---
+def waste_fraction(occ, threshold, rule):
+    """Fraction of a room's load that is wasted. occ in % (array-like)."""
+    occ = np.asarray(occ, dtype=float)
+    base = (100.0 - occ) / 100.0
+    if rule == "Strict (slide rule)":
+        return np.where(occ <= threshold, base, 0.0)
+    # Smooth: waste fades to zero as occupancy approaches the threshold
+    fade = np.clip((threshold - occ) / max(threshold, 1e-9), 0.0, 1.0)
+    return base * fade
 
 
-def random_occ(rooms: pd.DataFrame) -> dict:
-    return {name: random.randint(0, 100) for name in rooms["Room"]}
+def confirmed_low(occ_matrix, threshold, n_steps):
+    """True where occupancy has been <= threshold for >= n_steps in a row."""
+    low = np.asarray(occ_matrix) <= threshold
+    out = np.zeros_like(low, dtype=bool)
+    for i, row in enumerate(low):
+        run = 0
+        for j, v in enumerate(row):
+            run = run + 1 if v else 0
+            out[i, j] = run >= n_steps
+    return out
 
 
-def show_results(df: pd.DataFrame, threshold: int, tariff: float, hours: int):
-    total_kw = df["waste_kw"].sum()
-    total_hr = df["cost_hr"].sum()
-    flagged = int((df["status"] == "Wasting").sum())
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Rooms flagged", f"{flagged} / {len(df)}")
-    c2.metric("Modeled avoidable load", f"{total_kw:.1f} kW")
-    c3.metric("Modeled cost / hour", f"₹ {total_hr:,.2f}")
-    c4.metric(f"Modeled cost / day ({hours} hrs)", f"₹ {total_hr * hours:,.2f}")
-    st.caption(
-        "Illustrative estimate only—not measured consumption or confirmed savings. "
-        f"If the same snapshot held for 30 days: ₹ {total_hr * hours * 30:,.2f}/month."
-    )
-
-    left, right = st.columns([3, 2])
-
-    with left:
-        st.subheader("Crowd % vs the threshold")
-        bars = (
-            alt.Chart(df)
-            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
-            .encode(
-                x=alt.X("room:N", sort=None, title=None),
-                y=alt.Y("occupancy:Q", title="Occupancy %", scale=alt.Scale(domain=[0, 100])),
-                color=alt.Color(
-                    "status:N",
-                    scale=alt.Scale(domain=list(COLORS), range=list(COLORS.values())),
-                    legend=alt.Legend(title=None, orient="bottom"),
-                ),
-                tooltip=["room", "occupancy", "power", "waste_kw", "cost_hr", "status"],
-            )
-        )
-        rule = (
-            alt.Chart(pd.DataFrame({"t": [threshold]}))
-            .mark_rule(strokeDash=[6, 4], color="#888", size=2)
-            .encode(y="t:Q")
-        )
-        st.altair_chart(bars + rule, width="stretch")
-        st.caption(f"Dashed line = {threshold}% rule. Rooms at or below it with power ON are wasting energy.")
-
-    with right:
-        st.subheader("Room report · highest modeled cost first")
-        view = df.sort_values("cost_hr", ascending=False).copy()
-        view["waste_kw"] = view["waste_kw"].round(1)
-        view = view.rename(
-            columns={
-                "room": "Room",
-                "power": "Power (kW)",
-                "occupancy": "Crowd %",
-                "waste_kw": "Modeled load (kW)",
-                "cost_hr": "Modeled ₹/hr",
-                "status": "Status",
-            }
-        )
-        st.dataframe(view, hide_index=True, width="stretch")
-
-    wasting = df[df["status"] == "Wasting"].sort_values("cost_hr", ascending=False)
-    if wasting.empty:
-        st.success("No rooms cross the selected occupancy rule in this snapshot.")
-    else:
-        st.subheader("Priority checks")
-        st.caption(
-            "Start with the largest modeled cost, then verify the room is actually empty "
-            "and check its timetable before changing equipment settings."
-        )
-        for _, r in wasting.iterrows():
-            st.info(
-                f"**{r['room']} · {r['occupancy']}% occupied** — verify the room and booking schedule, "
-                f"then review AC/lights with facilities staff. The model estimates "
-                f"**{r['waste_kw']:.1f} kW** of avoidable load "
-                f"(₹ {r['cost_hr']:,.2f}/hour at the selected tariff); this is not a measured saving."
-            )
-
-    with st.expander("How this estimate works · assumptions"):
-        st.markdown(
-            f"""
-- A room is flagged when occupancy is **at or below {threshold}%**.
-- For a flagged room, modeled avoidable load = entered room power × (1 − occupancy / 100).
-- Modeled hourly cost = modeled load × **₹ {tariff:,.2f}/kWh**.
-- Daily and 30-day figures assume this one snapshot persists for **{hours} hours/day**; they are scenarios, not forecasts.
-- The model assumes the entered load is on and fully avoidable. Real HVAC loads, schedules, comfort requirements, and actual meter readings can differ.
-"""
-        )
+def simulate_matrix(n_rooms, seed, n_cols=len(HOURS)):
+    rng = np.random.default_rng(seed)
+    low = rng.random((n_rooms, n_cols)) < 0.35
+    occ = np.where(low, rng.uniform(0, 25, (n_rooms, n_cols)),
+                   rng.uniform(35, 95, (n_rooms, n_cols)))
+    return np.round(occ, 1)
 
 
-# ----------------------------------------------------------------------------
-# Sidebar
-# ----------------------------------------------------------------------------
-with st.sidebar:
-    st.title("⚡ Settings")
-    threshold = st.slider("Occupancy threshold (%)", 5, 60, 30, help="Rooms at or below this are flagged.")
-    tariff = st.number_input("Electricity cost (₹ per kWh)", 1.0, 30.0, 7.0, 0.5)
-    hours = st.number_input("Hours used per day", 1, 24, 8)
-    st.divider()
-    mode = st.radio(
-        "Crowd data source",
-        ["Manual sliders", "Random snapshot", "Simulated refresh"],
-        help="Manual: values you enter. Random snapshot: generated demo values. Simulated refresh: random values every few seconds. None are sensor readings.",
-    )
-    st.divider()
-    st.caption("Edit rooms and their power in the 'Rooms' tab.")
+def slide_matrix(rooms):
+    """Slide example: Seminar Hall 5%, CSE Lab 55%, Room 102 17.5%, any others 60%."""
+    fixed = {"Seminar Hall": 5.0, "CSE Lab": 55.0, "Room 102": 17.5}
+    vals = [fixed.get(r, 60.0) for r in rooms]
+    return np.tile(np.array(vals).reshape(-1, 1), (1, len(HOURS)))
 
-# ----------------------------------------------------------------------------
-# Header
-# ----------------------------------------------------------------------------
-st.markdown(
-    "<h4 style='margin:0;color:#1f3864'>BGS College of Engineering and Technology · Dept. of CSE</h4>",
-    unsafe_allow_html=True,
-)
-st.markdown(
-    "<div class='creator-badge'><span>Project by</span><strong>Raghunandan</strong><span>· CSE, BGSCET</span></div>",
-    unsafe_allow_html=True,
-)
-st.title("Smart Room Energy Waste Detector")
-st.write("Prioritize rooms for an occupancy and schedule check using a transparent, low-cost energy model.")
-st.info(
-    "**Prototype · no live sensors connected.** Occupancy is manually entered or simulated; "
-    "power values are user-provided assumptions. Cost and load figures are estimates, not measured usage or savings."
-)
 
-if "rooms" not in st.session_state:
-    st.session_state.rooms = DEFAULT_ROOMS.copy()
-if "snap" not in st.session_state:
-    st.session_state.snap = random_occ(DEFAULT_ROOMS)
-if "history" not in st.session_state:
-    st.session_state.history = []
+def waste_kw_matrix(occ, loads, threshold, rule, n_steps):
+    frac = waste_fraction(occ, threshold, rule)
+    if n_steps > 1:
+        frac = np.where(confirmed_low(occ, threshold, n_steps), frac, 0.0)
+    return frac * np.asarray(loads).reshape(-1, 1)
 
-tab_demo, tab_rooms, tab_code, tab_about = st.tabs(["📊 Live Demo", "🏫 Rooms", "💻 Code", "ℹ️ About"])
 
-# ----------------------------------------------------------------------------
-# Rooms tab (edited first so the demo uses the latest values)
-# ----------------------------------------------------------------------------
-with tab_rooms:
-    st.write("Add, remove or edit rooms. Power (kW) is the load of AC + lights when ON.")
-    edited = st.data_editor(
-        st.session_state.rooms,
-        num_rows="dynamic",
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "Power (kW)": st.column_config.NumberColumn(min_value=0.1, max_value=500.0, step=0.5),
-        },
-    )
-    edited = edited.dropna(subset=["Room", "Power (kW)"])
-    edited = edited[edited["Room"].astype(str).str.strip() != ""].drop_duplicates("Room")
-    st.session_state.rooms = edited.reset_index(drop=True)
+def predict_next_day(history, k):
+    """history: days x rooms x hours. Moving average of the last k days."""
+    return history[-k:].mean(axis=0)
 
-rooms = st.session_state.rooms
 
-# ----------------------------------------------------------------------------
-# Demo tab
-# ----------------------------------------------------------------------------
-with tab_demo:
+def payback(cost_per_room, n_rooms, saving_per_room_day, days_per_year, efficiency):
+    invest = cost_per_room * n_rooms
+    yearly = saving_per_room_day * n_rooms * days_per_year * efficiency
+    months = invest / (yearly / 12) if yearly > 0 else float("inf")
+    return invest, yearly, months
+
+
+def auto_action_log(occ_row, load, threshold, rule, n_steps, tariff):
+    """Simulate AC state changes after low occupancy and when occupancy recovers."""
+    log, off, run, saved = [], False, 0, 0.0
+    for h, p in zip(HOURS, occ_row):
+        run = run + 1 if p <= threshold else 0
+        if not off and run >= n_steps:
+            off = True
+            log.append((f"{h}:00", "Simulated AC OFF", round(saved, 1)))
+        elif off and p > threshold:
+            off = False
+            log.append((f"{h}:00", "Simulated AC ON (people back)", round(saved, 1)))
+        if off:
+            saved += float(waste_fraction(p, threshold, rule)) * load * tariff
+    return log, saved
+
+
+# ------------------------------------------------------------------- UI -----
+def heat_html(df, threshold):
+    cells = ["<table style='border-collapse:collapse;font-size:13px'>",
+             "<tr><th></th>" + "".join(f"<th style='padding:4px 8px'>{html.escape(str(c))}</th>" for c in df.columns) + "</tr>"]
+    for room, row in df.iterrows():
+        tds = ""
+        for v in row:
+            bad = v <= threshold
+            bg = "#f8b4b4" if bad else "#b7e4c7"
+            tds += f"<td style='background:{bg};color:#111;padding:4px 8px;text-align:center'>{v:.0f}%</td>"
+        cells.append(f"<tr><td style='padding:4px 8px;font-weight:600'>{html.escape(str(room))}</td>{tds}</tr>")
+    cells.append("</table>")
+    return "".join(cells)
+
+
+def main():
+    st.set_page_config(page_title="Smart Room Energy Waste Detector", page_icon="⚡", layout="wide")
+    st.title("⚡ Smart Room Energy Waste Detector")
+    st.caption("Rule-based detection, timetable checks, illustrative prediction, and a planning scenario. "
+               "Occupancy is simulated or entered through a static CSV upload; no live sensor is connected.")
+
+    # ---- sidebar settings
+    with st.sidebar:
+        st.header("Settings")
+        tariff = st.number_input("Tariff (Rs/kWh)", 1.0, 30.0, 7.0, 0.5)
+        hours_day = st.number_input("Hours/day (slide method)", 1, 24, 8)
+        days_year = st.number_input("Working days/year", 1, 366, 300)
+        co2_factor = st.number_input("CO2e factor (kg/kWh, assumption)", 0.0, 2.0, 0.82, 0.01)
+        threshold = st.slider("Waste threshold (% occupancy)", 5, 60, 30)
+        rule = st.radio("Rule", ["Strict (slide rule)", "Smooth (no cliff)"])
+        n_break = st.slider("Short-break filter (steps in a row)", 1, 4, 1,
+                            help="1 = off. 2 means a room must stay low for 2 hours before it counts.")
+        st.header("Occupancy source")
+        source = st.selectbox("Source", ["Slide example", "Random simulation", "CSV upload"])
+        if "seed" not in st.session_state:
+            st.session_state.seed = 7
+        if source == "Random simulation" and st.button("Re-roll"):
+            st.session_state.seed += 1
+
+    # ---- rooms
+    st.subheader("1. Rooms")
+    default_rooms = pd.DataFrame({"Room": ["Seminar Hall", "CSE Lab", "Room 102"],
+                                  "Load_kW": [20.0, 11.0, 8.0],
+                                  "Capacity": [200, 60, 40]})
+    rooms = st.data_editor(default_rooms, num_rows="dynamic", key="rooms")
+    rooms = rooms.dropna(subset=["Room", "Load_kW"]).copy()
+    rooms["Capacity"] = rooms["Capacity"].fillna(50).clip(lower=1)
+    rooms = rooms[rooms["Room"].astype(str).str.strip() != ""].reset_index(drop=True)
     if rooms.empty:
-        st.warning("Add at least one room in the Rooms tab.")
-    elif mode == "Manual sliders":
-        st.subheader("Enter an occupancy estimate for each room")
-        st.caption("These are manual inputs, not verified or sensor-measured readings.")
-        cols = st.columns(min(len(rooms), 3))
-        occ = {}
-        for i, name in enumerate(rooms["Room"]):
-            with cols[i % len(cols)]:
-                occ[name] = st.slider(f"{name} – crowd %", 0, 100, 10 if i == 0 else 60, key=f"m_{name}")
-        st.divider()
-        show_results(analyse(rooms, occ, threshold, tariff), threshold, tariff, hours)
+        st.warning("Add at least one room.")
+        return
+    rooms["Room"] = rooms["Room"].astype(str).str.strip()
+    rooms["Load_kW"] = pd.to_numeric(rooms["Load_kW"], errors="coerce").fillna(0).clip(lower=0)
+    if rooms["Room"].duplicated().any():
+        st.error("Room names must be unique. Rename the duplicates in the table above.")
+        return
+    names, loads = rooms["Room"].tolist(), rooms["Load_kW"].astype(float).to_numpy()
 
-    elif mode == "Random snapshot":
-        if st.button("🎲 Generate new random crowd", type="primary"):
-            st.session_state.snap = random_occ(rooms)
-        st.caption("Randomly generated demo snapshot · not live campus data.")
-        for name in rooms["Room"]:
-            st.session_state.snap.setdefault(name, random.randint(0, 100))
-        st.divider()
-        show_results(analyse(rooms, st.session_state.snap, threshold, tariff), threshold, tariff, hours)
+    # ---- occupancy matrix
+    if source == "Slide example":
+        occ = slide_matrix(names)
+    elif source == "Random simulation":
+        occ = simulate_matrix(len(names), st.session_state.seed)
+    else:
+        up = st.file_uploader("CSV with columns Room, Hour, Occupancy (or People)", type="csv")
+        st.download_button("Download sample CSV",
+                           pd.DataFrame({"Room": names[0:1] * len(HOURS), "Hour": HOURS,
+                                         "Occupancy": [10, 12, 55, 60, 70, 20, 15, 65, 70, 25]}
+                                        ).to_csv(index=False), "sample_occupancy.csv")
+        if up is None:
+            st.info("Upload a CSV to continue. Showing the slide example meanwhile.")
+            occ = slide_matrix(names)
+        else:
+            try:
+                raw = pd.read_csv(up)
+            except pd.errors.EmptyDataError:
+                st.error("The uploaded CSV is empty.")
+                return
+            except pd.errors.ParserError:
+                st.error("The uploaded CSV could not be parsed. Check its rows and delimiters.")
+                return
+            raw.columns = [c.strip().title() for c in raw.columns]
+            has_room_hour = {"Room", "Hour"} <= set(raw.columns)
+            has_measure = "Occupancy" in raw.columns or "People" in raw.columns
+            if not has_room_hour or not has_measure:
+                st.error("CSV needs Room and Hour, plus Occupancy or People columns.")
+                return
+            raw["Room"] = raw["Room"].astype("string").str.strip()
+            raw["Hour"] = pd.to_numeric(raw["Hour"], errors="coerce")
+            if "Occupancy" not in raw.columns:
+                raw["People"] = pd.to_numeric(raw["People"], errors="coerce")
+                cap = rooms.set_index("Room")["Capacity"]
+                raw["Occupancy"] = raw["People"] / raw["Room"].map(cap).fillna(50) * 100
+            else:
+                raw["Occupancy"] = pd.to_numeric(raw["Occupancy"], errors="coerce")
+            invalid_rows = raw[["Room", "Hour", "Occupancy"]].isna().any(axis=1)
+            if invalid_rows.any():
+                st.warning(f"Skipped {int(invalid_rows.sum())} CSV row(s) with missing or invalid values.")
+                raw = raw.loc[~invalid_rows]
+            if raw.empty:
+                st.error("The CSV has no valid occupancy rows to analyze.")
+                return
+            pv = raw.pivot_table(index="Room", columns="Hour", values="Occupancy", aggfunc="mean")
+            pv = pv.reindex(index=names, columns=HOURS)
+            missing_rooms = [r for r in names if pv.loc[r].isna().all()]
+            if missing_rooms:
+                st.warning("No data in the CSV for: " + ", ".join(missing_rooms)
+                           + ". Those rooms are treated as 60% occupied.")
+            if pv.drop(index=missing_rooms).isna().any().any():
+                st.warning("Some hours (8 to 17) are missing in the CSV. They are filled with that room's average.")
+            pv = pv.apply(lambda r: r.fillna(r.mean() if r.notna().any() else 60), axis=1)
+            occ = pv.to_numpy(dtype=float).clip(0, 100)
 
-    else:  # Simulated refresh
-        c1, c2, c3 = st.columns([1, 1, 2])
-        running = c1.toggle("Running", value=True)
-        interval = c2.selectbox("Refresh every", [2, 3, 5], format_func=lambda s: f"{s} sec")
-        if c3.button("Clear history"):
-            st.session_state.history = []
+    # ---- manual override for the selected hour (capacity-based)
+    st.subheader("2. Estimate for one selected hour")
+    hour = st.select_slider("Hour", options=HOURS, value=10)
+    col = HOURS.index(hour)
+    now = occ[:, col].copy()
+    with st.expander("Enter people count instead (capacity-based override)"):
+        for i, r in enumerate(names):
+            cap = int(rooms.loc[i, "Capacity"])
+            if st.checkbox(f"Override {r}", key=f"ov{i}"):
+                ppl = st.number_input(f"People in {r} (capacity {cap})", 0, cap * 2, 0, key=f"pp{i}")
+                now[i] = min(100.0, ppl / cap * 100)
+    frac_now = waste_fraction(now, threshold, rule)
+    kw_now = frac_now * loads
+    rs_hr = kw_now.sum() * tariff
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Modeled avoidable load", f"{kw_now.sum():.1f} kW")
+    c2.metric("Estimated cost / hour", f"Rs {rs_hr:.2f}")
+    c3.metric(f"Illustrative cost / day ({hours_day} h)", f"Rs {rs_hr * hours_day:,.2f}")
+    c4.metric("Estimated CO2e / day*", f"{kw_now.sum() * hours_day * co2_factor:.1f} kg")
+    st.caption("*Calculated from modeled load and the assumed CO2e factor; not measured emissions or reductions.")
+    now_df = pd.DataFrame({"Room": names, "Occupancy %": now.round(1), "Modeled load (kW)": kw_now.round(1),
+                           "Estimated Rs/hr": (kw_now * tariff).round(2)})
+    st.dataframe(now_df, hide_index=True)
 
-        @st.fragment(run_every=interval if running else None)
-        def live():
-            if running:
-                st.session_state.snap = random_occ(rooms)
-            df = analyse(rooms, st.session_state.snap, threshold, tariff)
-            if running:
-                hist = st.session_state.history
-                hist.append(
-                    {
-                        "step": len(hist) + 1,
-                        "Modeled load (kW)": df["waste_kw"].sum(),
-                        "Modeled ₹/hr": df["cost_hr"].sum(),
-                    }
-                )
-                st.session_state.history = hist[-30:]
-            st.caption("Simulated demo stream · each refresh generates random occupancy, not sensor data.")
-            show_results(df, threshold, tariff, hours)
-            if st.session_state.history:
-                st.subheader("Modeled avoidable load over demo steps")
-                h = pd.DataFrame(st.session_state.history).set_index("step")
-                st.line_chart(h[["Modeled load (kW)"]])
+    st.markdown("**Priority checks** (highest modeled cost first)")
+    todo = now_df.sort_values("Estimated Rs/hr", ascending=False)
+    shown = False
+    for _, r in todo.iterrows():
+        if r["Estimated Rs/hr"] > 0:
+            shown = True
+            st.write(f"🔴 **{r['Room']}**: {r['Occupancy %']}% occupied; modeled cost is "
+                     f"Rs {r['Estimated Rs/hr']:.2f}/hr. Verify occupancy and the timetable, then review "
+                     "AC/lights with facilities staff.")
+    if not shown:
+        st.success("No room crosses the selected occupancy rule in this demo snapshot.")
 
-        live()
+    # ---- full-day numbers
+    kw_mat = waste_kw_matrix(occ, loads, threshold, rule, n_break)
+    rs_room_day = kw_mat.sum(axis=1) * tariff  # 1 h per step
+    tabs = st.tabs(["Heatmap", "Timetable check", "Prediction (demo)", "Auto-action simulation",
+                    "Savings scenario", "Report"])
 
-# ----------------------------------------------------------------------------
-# Code tab
-# ----------------------------------------------------------------------------
-with tab_code:
-    st.write("The original ideathon logic that powers this app:")
-    st.code(
-        '''import random
-for name, kw in {"Seminar Hall": 20, "CSE Lab": 11, "Room 102": 8}.items():
-    p = random.randint(0, 100)   # % occupancy
-    w = 0 if p > 30 else kw * (1 - p / 100)
-    print(name, p, round(w, 1), "kW", round(w * 7), "Rs/hr")''',
-        language="python",
-    )
-    st.write("Worked example: CSE Lab uses 11 kW but is only 10% full → waste = 11 × 0.90 = 9.9 kW ≈ ₹ 69/hr.")
+    # Heatmap + timeline
+    with tabs[0]:
+        grid = pd.DataFrame(occ, index=names, columns=[f"{h}:00" for h in HOURS])
+        st.markdown(heat_html(grid, threshold), unsafe_allow_html=True)
+        st.caption(f"Red = at or below {threshold}% full. Green = fine.")
+        tl = pd.DataFrame({"Estimated Rs/hour": kw_mat.sum(axis=0) * tariff}, index=[f"{h}:00" for h in HOURS])
+        st.markdown("**Modeled cost by hour**")
+        st.bar_chart(tl)
+        if n_break > 1:
+            st.caption(f"Short-break filter on: only {n_break}+ hours in a row are counted.")
 
-# ----------------------------------------------------------------------------
-# About tab
-# ----------------------------------------------------------------------------
-with tab_about:
-    st.markdown(
-        """
-**Problem:** Rooms keep AC and lights ON at full power even when almost empty, so electricity and money are wasted and nobody sees how much.
+    # Timetable
+    with tabs[1]:
+        st.write("Enter each room's classes. Estimate the upper-bound load if a room remains powered on while unscheduled.")
+        tt_default = pd.DataFrame({"Room": [names[0]] * 1 + [names[min(1, len(names) - 1)]] * 1,
+                                   "Start": [10, 9], "End": [12, 13]})
+        tt = st.data_editor(tt_default, num_rows="dynamic", key="tt")
+        powered = st.multiselect("Rooms left powered ON all day", names, default=names)
+        rows = []
+        for i, r in enumerate(names):
+            slots = tt[tt["Room"] == r].dropna()
+            scheduled = {h for _, s in slots.iterrows() for h in range(int(s["Start"]), int(s["End"]))}
+            idle_on = [h for h in HOURS if h not in scheduled] if r in powered else []
+            rows.append({"Room": r, "Class hours": len([h for h in HOURS if h in scheduled]),
+                         "Idle hours still ON": len(idle_on),
+                         "Modeled kWh/day": round(len(idle_on) * loads[i], 1),
+                         "Modeled Rs/day": round(len(idle_on) * loads[i] * tariff, 2)})
+        tdf = pd.DataFrame(rows)
+        st.dataframe(tdf, hide_index=True)
+        st.metric("Timetable-based estimate", f"Rs {tdf['Modeled Rs/day'].sum():,.2f}/day")
+        st.caption("Upper-bound scenario assuming the entered full load stays on while the room is unscheduled. "
+                   "It uses a timetable, not sensor or meter readings.")
 
-**Solution:** A Python simulation compares each room's power (kW) with its crowd %. Empty room with AC/lights ON = 100% waste. Under 30% full = high waste. Above 30% full = efficient.
+    # Prediction
+    with tabs[2]:
+        st.write("A moving average over simulated history illustrates a possible hourly occupancy forecast. "
+                 "It does not control AC or predict from measured campus history.")
+        k = st.slider("Days in moving average", 2, 10, 5)
+        n_days = 14
+        base = occ
+        rng = np.random.default_rng(42)
+        hist = np.clip(base[None, :, :] + rng.normal(0, 8, (n_days, *base.shape)), 0, 100)
+        pred = predict_next_day(hist, k)
+        pdf = pd.DataFrame(pred.round(0), index=names, columns=[f"{h}:00" for h in HOURS])
+        st.markdown("**Predicted occupancy tomorrow**")
+        st.markdown(heat_html(pdf, threshold), unsafe_allow_html=True)
+        plan = []
+        for i, r in enumerate(names):
+            hrs = [f"{h}:00" for h, p in zip(HOURS, pred[i]) if p <= threshold]
+            if hrs:
+                plan.append(f"🕐 **{r}**: simulated forecast is low at {', '.join(hrs)}. "
+                            "Verify the timetable before considering an HVAC change.")
+        st.write("\n\n".join(plan) if plan else "No room is predicted to be empty tomorrow.")
+        st.caption("Demo only: the 14-day history is simulated around today's pattern, so this shows how the "
+                   "method works, not measured accuracy. Static daily data is needed to judge it.")
 
-**AI technique:** Rule-based decision logic with a 30% occupancy threshold.
+    # Auto-action
+    with tabs[3]:
+        n_act = st.slider("Simulate AC OFF after N low hours in a row", 1, 4, 2)
+        total = 0.0
+        for i, r in enumerate(names):
+            log, saved = auto_action_log(occ[i], loads[i], threshold, rule, n_act, tariff)
+            total += saved
+            st.markdown(f"**{r}**: simulated cost avoided Rs {saved:,.2f}")
+            if log:
+                st.dataframe(pd.DataFrame(log, columns=["Time", "Action", "Modeled cost (Rs)"]),
+                             hide_index=True)
+            else:
+                st.caption("No action triggered.")
+        st.metric("Simulated cost avoided", f"Rs {total:,.2f}")
+        st.caption("Simulation only; no device command is sent. Real control would require a separately "
+                   "integrated smart plug or relay.")
 
-**Python concepts:** `random`, dictionary, `for` loop, `if/else`, `print` and `round` (plus Streamlit, pandas, Altair for the web app).
+    # Savings
+    with tabs[4]:
+        cost = st.number_input("Sensor + relay cost per room (Rs)", 0, 100000, 1500, 100)
+        campus = st.number_input("Rooms in the whole campus", 1, 10000, 100)
+        eff = st.slider("Share of modeled load potentially avoided (%)", 10, 100, 70) / 100
+        per_room_day = float(rs_room_day.mean())
+        invest, yearly, months = payback(cost, campus, per_room_day, days_year, eff)
+        a, b, c = st.columns(3)
+        a.metric("Illustrative investment", f"Rs {invest:,.0f}")
+        b.metric("Modeled annual savings", f"Rs {yearly:,.0f}")
+        c.metric("Scenario payback", "No modeled saving" if months == float("inf") else f"{months:.1f} months")
+        st.caption(f"Scenario based on modeled Rs {per_room_day:,.2f} per room per day, scaled to {campus} rooms "
+                   f"and an assumed {eff:.0%} realization rate. This is not a forecast or confirmed saving.")
 
-**Workflow:** Room power + crowd % → 30% rule → waste in kW and ₹/hr → repeat every time step.
+    # Report
+    with tabs[5]:
+        rep = pd.DataFrame({
+            "Room": names, "Load_kW": loads,
+            "Modeled_kWh_day": kw_mat.sum(axis=1).round(1),
+            "Modeled_Rs_day": rs_room_day.round(2),
+            "Modeled_Rs_year": (rs_room_day * days_year).round(2),
+            "Estimated_CO2e_kg_day": (kw_mat.sum(axis=1) * co2_factor).round(1)})
+        st.dataframe(rep, hide_index=True)
+        buf = io.StringIO()
+        rep.to_csv(buf, index=False)
+        st.download_button("Download daily report (CSV)", buf.getvalue(), "energy_waste_report.csv")
 
-**Future scope:** Replace random numbers with IoT sensors or OpenCV cameras and show real live data on this dashboard.
-"""
-    )
+    st.divider()
+    st.caption("Limits: occupancy is simulated or uploaded as a static CSV; power loads and emissions factors "
+               "are assumptions. Next steps could include validated sensors and separately integrated controls.")
 
-st.divider()
-st.caption("Built by RAGHUNANDAN · CSE, BGSCET · Ideathon Project")
+
+if __name__ == "__main__":
+    main()
