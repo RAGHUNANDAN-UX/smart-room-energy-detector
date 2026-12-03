@@ -256,8 +256,8 @@ def analyse(rooms: pd.DataFrame, occ: dict, threshold: int, tariff: float) -> pd
                 "room": name,
                 "power": kw,
                 "occupancy": p,
-                "waste_kw": round(waste, 1),
-                "cost_hr": round(waste * tariff),
+                "waste_kw": waste,
+                "cost_hr": round(waste * tariff, 2),
                 "status": "Wasting" if p <= threshold else "Efficient",
             }
         )
@@ -270,15 +270,18 @@ def random_occ(rooms: pd.DataFrame) -> dict:
 
 def show_results(df: pd.DataFrame, threshold: int, tariff: float, hours: int):
     total_kw = df["waste_kw"].sum()
-    total_hr = total_kw * tariff
+    total_hr = df["cost_hr"].sum()
     flagged = int((df["status"] == "Wasting").sum())
 
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Rooms flagged", f"{flagged} / {len(df)}")
-    c2.metric("Power wasted", f"{total_kw:.1f} kW")
-    c3.metric("Cost per hour", f"₹ {total_hr:,.0f}")
-    c4.metric(f"Per day ({hours} hrs)", f"₹ {total_hr * hours:,.0f}")
-    st.caption(f"Roughly ₹ {total_hr * hours * 30:,.0f} per month if this pattern continues.")
+    c2.metric("Modeled avoidable load", f"{total_kw:.1f} kW")
+    c3.metric("Modeled cost / hour", f"₹ {total_hr:,.2f}")
+    c4.metric(f"Modeled cost / day ({hours} hrs)", f"₹ {total_hr * hours:,.2f}")
+    st.caption(
+        "Illustrative estimate only—not measured consumption or confirmed savings. "
+        f"If the same snapshot held for 30 days: ₹ {total_hr * hours * 30:,.2f}/month."
+    )
 
     left, right = st.columns([3, 2])
 
@@ -307,14 +310,16 @@ def show_results(df: pd.DataFrame, threshold: int, tariff: float, hours: int):
         st.caption(f"Dashed line = {threshold}% rule. Rooms at or below it with power ON are wasting energy.")
 
     with right:
-        st.subheader("Room report")
-        view = df.rename(
+        st.subheader("Room report · highest modeled cost first")
+        view = df.sort_values("cost_hr", ascending=False).copy()
+        view["waste_kw"] = view["waste_kw"].round(1)
+        view = view.rename(
             columns={
                 "room": "Room",
                 "power": "Power (kW)",
                 "occupancy": "Crowd %",
-                "waste_kw": "Waste (kW)",
-                "cost_hr": "Rs/hr",
+                "waste_kw": "Modeled load (kW)",
+                "cost_hr": "Modeled ₹/hr",
                 "status": "Status",
             }
         )
@@ -322,14 +327,31 @@ def show_results(df: pd.DataFrame, threshold: int, tariff: float, hours: int):
 
     wasting = df[df["status"] == "Wasting"].sort_values("cost_hr", ascending=False)
     if wasting.empty:
-        st.success("All rooms are used efficiently right now. No action needed.")
+        st.success("No rooms cross the selected occupancy rule in this snapshot.")
     else:
-        st.subheader("Suggested actions")
+        st.subheader("Priority checks")
+        st.caption(
+            "Start with the largest modeled cost, then verify the room is actually empty "
+            "and check its timetable before changing equipment settings."
+        )
         for _, r in wasting.iterrows():
-            st.warning(
-                f"**{r['room']}** is only {r['occupancy']}% full but can draw {r['power']:.0f} kW. "
-                f"Switch off AC/lights to save about **{r['waste_kw']} kW (₹ {r['cost_hr']}/hr)**."
+            st.info(
+                f"**{r['room']} · {r['occupancy']}% occupied** — verify the room and booking schedule, "
+                f"then review AC/lights with facilities staff. The model estimates "
+                f"**{r['waste_kw']:.1f} kW** of avoidable load "
+                f"(₹ {r['cost_hr']:,.2f}/hour at the selected tariff); this is not a measured saving."
             )
+
+    with st.expander("How this estimate works · assumptions"):
+        st.markdown(
+            f"""
+- A room is flagged when occupancy is **at or below {threshold}%**.
+- For a flagged room, modeled avoidable load = entered room power × (1 − occupancy / 100).
+- Modeled hourly cost = modeled load × **₹ {tariff:,.2f}/kWh**.
+- Daily and 30-day figures assume this one snapshot persists for **{hours} hours/day**; they are scenarios, not forecasts.
+- The model assumes the entered load is on and fully avoidable. Real HVAC loads, schedules, comfort requirements, and actual meter readings can differ.
+"""
+        )
 
 
 # ----------------------------------------------------------------------------
@@ -343,8 +365,8 @@ with st.sidebar:
     st.divider()
     mode = st.radio(
         "Crowd data source",
-        ["Manual sliders", "Random snapshot", "Live simulation"],
-        help="Manual: you set the crowd. Random: one random run (like the Python code). Live: refreshes every few seconds.",
+        ["Manual sliders", "Random snapshot", "Simulated refresh"],
+        help="Manual: values you enter. Random snapshot: generated demo values. Simulated refresh: random values every few seconds. None are sensor readings.",
     )
     st.divider()
     st.caption("Edit rooms and their power in the 'Rooms' tab.")
@@ -361,7 +383,11 @@ st.markdown(
     unsafe_allow_html=True,
 )
 st.title("Smart Room Energy Waste Detector")
-st.write("Finds rooms where AC and lights run at full power while almost nobody is inside, and shows the waste in kW and ₹.")
+st.write("Prioritize rooms for an occupancy and schedule check using a transparent, low-cost energy model.")
+st.info(
+    "**Prototype · no live sensors connected.** Occupancy is manually entered or simulated; "
+    "power values are user-provided assumptions. Cost and load figures are estimates, not measured usage or savings."
+)
 
 if "rooms" not in st.session_state:
     st.session_state.rooms = DEFAULT_ROOMS.copy()
@@ -399,7 +425,8 @@ with tab_demo:
     if rooms.empty:
         st.warning("Add at least one room in the Rooms tab.")
     elif mode == "Manual sliders":
-        st.subheader("Set the crowd in each room")
+        st.subheader("Enter an occupancy estimate for each room")
+        st.caption("These are manual inputs, not verified or sensor-measured readings.")
         cols = st.columns(min(len(rooms), 3))
         occ = {}
         for i, name in enumerate(rooms["Room"]):
@@ -411,12 +438,13 @@ with tab_demo:
     elif mode == "Random snapshot":
         if st.button("🎲 Generate new random crowd", type="primary"):
             st.session_state.snap = random_occ(rooms)
+        st.caption("Randomly generated demo snapshot · not live campus data.")
         for name in rooms["Room"]:
             st.session_state.snap.setdefault(name, random.randint(0, 100))
         st.divider()
         show_results(analyse(rooms, st.session_state.snap, threshold, tariff), threshold, tariff, hours)
 
-    else:  # Live simulation
+    else:  # Simulated refresh
         c1, c2, c3 = st.columns([1, 1, 2])
         running = c1.toggle("Running", value=True)
         interval = c2.selectbox("Refresh every", [2, 3, 5], format_func=lambda s: f"{s} sec")
@@ -431,14 +459,19 @@ with tab_demo:
             if running:
                 hist = st.session_state.history
                 hist.append(
-                    {"step": len(hist) + 1, "Waste (kW)": df["waste_kw"].sum(), "Rs/hr": df["cost_hr"].sum()}
+                    {
+                        "step": len(hist) + 1,
+                        "Modeled load (kW)": df["waste_kw"].sum(),
+                        "Modeled ₹/hr": df["cost_hr"].sum(),
+                    }
                 )
                 st.session_state.history = hist[-30:]
+            st.caption("Simulated demo stream · each refresh generates random occupancy, not sensor data.")
             show_results(df, threshold, tariff, hours)
             if st.session_state.history:
-                st.subheader("Waste over time steps")
+                st.subheader("Modeled avoidable load over demo steps")
                 h = pd.DataFrame(st.session_state.history).set_index("step")
-                st.line_chart(h[["Waste (kW)"]])
+                st.line_chart(h[["Modeled load (kW)"]])
 
         live()
 
