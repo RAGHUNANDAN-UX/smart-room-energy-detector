@@ -89,18 +89,14 @@ def auto_action_log(occ_row, load, threshold, rule, n_steps, tariff):
 # ------------------------------------------------------------------- UI -----
 def heat_html(df, threshold):
     cells = ["<table style='border-collapse:collapse;font-size:13px'>",
-             "<tr><th></th>" + "".join(
-                 f"<th style='padding:4px 8px'>{html.escape(str(c))}</th>" for c in df.columns
-             ) + "</tr>"]
+             "<tr><th></th>" + "".join(f"<th style='padding:4px 8px'>{html.escape(str(c))}</th>" for c in df.columns) + "</tr>"]
     for room, row in df.iterrows():
         tds = ""
         for v in row:
             bad = v <= threshold
             bg = "#f8b4b4" if bad else "#b7e4c7"
             tds += f"<td style='background:{bg};color:#111;padding:4px 8px;text-align:center'>{v:.0f}%</td>"
-        cells.append(
-            f"<tr><td style='padding:4px 8px;font-weight:600'>{html.escape(str(room))}</td>{tds}</tr>"
-        )
+        cells.append(f"<tr><td style='padding:4px 8px;font-weight:600'>{html.escape(str(room))}</td>{tds}</tr>")
     cells.append("</table>")
     return "".join(cells)
 
@@ -134,12 +130,17 @@ def main():
     default_rooms = pd.DataFrame({"Room": ["Seminar Hall", "CSE Lab", "Room 102"],
                                   "Load_kW": [20.0, 11.0, 8.0],
                                   "Capacity": [200, 60, 40]})
-    rooms = st.data_editor(default_rooms, num_rows="dynamic", width="stretch", key="rooms")
+    rooms = st.data_editor(default_rooms, num_rows="dynamic", key="rooms")
     rooms = rooms.dropna(subset=["Room", "Load_kW"]).copy()
     rooms["Capacity"] = rooms["Capacity"].fillna(50).clip(lower=1)
     rooms = rooms[rooms["Room"].astype(str).str.strip() != ""].reset_index(drop=True)
     if rooms.empty:
         st.warning("Add at least one room.")
+        return
+    rooms["Room"] = rooms["Room"].astype(str).str.strip()
+    rooms["Load_kW"] = pd.to_numeric(rooms["Load_kW"], errors="coerce").fillna(0).clip(lower=0)
+    if rooms["Room"].duplicated().any():
+        st.error("Room names must be unique. Rename the duplicates in the table above.")
         return
     names, loads = rooms["Room"].tolist(), rooms["Load_kW"].astype(float).to_numpy()
 
@@ -166,13 +167,23 @@ def main():
             if not {"Room", "Hour", "Occupancy"} <= set(raw.columns):
                 st.error("CSV needs Room, Hour and Occupancy (or People).")
                 return
+            raw["Hour"] = pd.to_numeric(raw["Hour"], errors="coerce")
+            raw["Occupancy"] = pd.to_numeric(raw["Occupancy"], errors="coerce")
+            raw = raw.dropna(subset=["Room", "Hour", "Occupancy"])
+            raw["Room"] = raw["Room"].astype(str).str.strip()
             pv = raw.pivot_table(index="Room", columns="Hour", values="Occupancy", aggfunc="mean")
             pv = pv.reindex(index=names, columns=HOURS)
+            missing_rooms = [r for r in names if pv.loc[r].isna().all()]
+            if missing_rooms:
+                st.warning("No data in the CSV for: " + ", ".join(missing_rooms)
+                           + ". Those rooms are treated as 60% occupied.")
+            if pv.drop(index=missing_rooms).isna().any().any():
+                st.warning("Some hours (8 to 17) are missing in the CSV. They are filled with that room's average.")
             pv = pv.apply(lambda r: r.fillna(r.mean() if r.notna().any() else 60), axis=1)
             occ = pv.to_numpy().clip(0, 100)
 
     # ---- manual override for the selected hour (capacity-based)
-    st.subheader("2. Live check for one hour")
+    st.subheader("2. Estimate for one selected hour")
     hour = st.select_slider("Hour", options=HOURS, value=10)
     col = HOURS.index(hour)
     now = occ[:, col].copy()
@@ -193,7 +204,7 @@ def main():
     st.caption("*Calculated from modeled load and the assumed CO2e factor; not measured emissions or reductions.")
     now_df = pd.DataFrame({"Room": names, "Occupancy %": now.round(1), "Modeled load (kW)": kw_now.round(1),
                            "Estimated Rs/hr": (kw_now * tariff).round(2)})
-    st.dataframe(now_df, width="stretch", hide_index=True)
+    st.dataframe(now_df, hide_index=True)
 
     st.markdown("**Priority checks** (highest modeled cost first)")
     todo = now_df.sort_values("Estimated Rs/hr", ascending=False)
@@ -229,7 +240,7 @@ def main():
         st.write("Enter each room's classes. Estimate the upper-bound load if a room remains powered on while unscheduled.")
         tt_default = pd.DataFrame({"Room": [names[0]] * 1 + [names[min(1, len(names) - 1)]] * 1,
                                    "Start": [10, 9], "End": [12, 13]})
-        tt = st.data_editor(tt_default, num_rows="dynamic", width="stretch", key="tt")
+        tt = st.data_editor(tt_default, num_rows="dynamic", key="tt")
         powered = st.multiselect("Rooms left powered ON all day", names, default=names)
         rows = []
         for i, r in enumerate(names):
@@ -241,7 +252,7 @@ def main():
                          "Modeled kWh/day": round(len(idle_on) * loads[i], 1),
                          "Modeled Rs/day": round(len(idle_on) * loads[i] * tariff, 2)})
         tdf = pd.DataFrame(rows)
-        st.dataframe(tdf, width="stretch", hide_index=True)
+        st.dataframe(tdf, hide_index=True)
         st.metric("Timetable-based estimate", f"Rs {tdf['Modeled Rs/day'].sum():,.2f}/day")
         st.caption("Upper-bound scenario assuming the entered full load stays on while the room is unscheduled. "
                    "It uses a timetable, not sensor or meter readings.")
@@ -255,9 +266,7 @@ def main():
         base = occ
         rng = np.random.default_rng(42)
         hist = np.clip(base[None, :, :] + rng.normal(0, 8, (n_days, *base.shape)), 0, 100)
-        pred = predict_next_day(hist[:-1], k)
-        mae = np.abs(pred - hist[-1]).mean()
-        st.metric("Prediction error on the last day (MAE)", f"{mae:.1f} % points")
+        pred = predict_next_day(hist, k)
         pdf = pd.DataFrame(pred.round(0), index=names, columns=[f"{h}:00" for h in HOURS])
         st.markdown("**Predicted occupancy tomorrow**")
         st.markdown(heat_html(pdf, threshold), unsafe_allow_html=True)
@@ -268,8 +277,8 @@ def main():
                 plan.append(f"🕐 **{r}**: simulated forecast is low at {', '.join(hrs)}. "
                             "Verify the timetable before considering an HVAC change.")
         st.write("\n\n".join(plan) if plan else "No room is predicted to be empty tomorrow.")
-        st.caption("Demo history is simulated around the selected occupancy pattern. CSV input is static; "
-                   "it does not connect to sensors.")
+        st.caption("Demo only: the 14-day history is simulated around today's pattern, so this shows how the "
+                   "method works, not measured accuracy. Static daily data is needed to judge it.")
 
     # Auto-action
     with tabs[3]:
@@ -280,8 +289,8 @@ def main():
             total += saved
             st.markdown(f"**{r}**: simulated cost avoided Rs {saved:,.2f}")
             if log:
-                st.dataframe(pd.DataFrame(log, columns=["Time", "Action", "Modeled cost (Rs)"]),
-                             hide_index=True, width="stretch")
+                st.dataframe(pd.DataFrame(log, columns=["Time", "Action", "Saved so far (Rs)"]),
+                             hide_index=True)
             else:
                 st.caption("No action triggered.")
         st.metric("Simulated cost avoided", f"Rs {total:,.2f}")
@@ -310,7 +319,7 @@ def main():
             "Modeled_Rs_day": rs_room_day.round(2),
             "Modeled_Rs_year": (rs_room_day * days_year).round(2),
             "Estimated_CO2e_kg_day": (kw_mat.sum(axis=1) * co2_factor).round(1)})
-        st.dataframe(rep, width="stretch", hide_index=True)
+        st.dataframe(rep, hide_index=True)
         buf = io.StringIO()
         rep.to_csv(buf, index=False)
         st.download_button("Download daily report (CSV)", buf.getvalue(), "energy_waste_report.csv")
