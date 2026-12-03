@@ -159,18 +159,35 @@ def main():
             st.info("Upload a CSV to continue. Showing the slide example meanwhile.")
             occ = slide_matrix(names)
         else:
-            raw = pd.read_csv(up)
+            try:
+                raw = pd.read_csv(up)
+            except pd.errors.EmptyDataError:
+                st.error("The uploaded CSV is empty.")
+                return
+            except pd.errors.ParserError:
+                st.error("The uploaded CSV could not be parsed. Check its rows and delimiters.")
+                return
             raw.columns = [c.strip().title() for c in raw.columns]
-            if "Occupancy" not in raw.columns and "People" in raw.columns:
+            has_room_hour = {"Room", "Hour"} <= set(raw.columns)
+            has_measure = "Occupancy" in raw.columns or "People" in raw.columns
+            if not has_room_hour or not has_measure:
+                st.error("CSV needs Room and Hour, plus Occupancy or People columns.")
+                return
+            raw["Room"] = raw["Room"].astype("string").str.strip()
+            raw["Hour"] = pd.to_numeric(raw["Hour"], errors="coerce")
+            if "Occupancy" not in raw.columns:
+                raw["People"] = pd.to_numeric(raw["People"], errors="coerce")
                 cap = rooms.set_index("Room")["Capacity"]
                 raw["Occupancy"] = raw["People"] / raw["Room"].map(cap).fillna(50) * 100
-            if not {"Room", "Hour", "Occupancy"} <= set(raw.columns):
-                st.error("CSV needs Room, Hour and Occupancy (or People).")
+            else:
+                raw["Occupancy"] = pd.to_numeric(raw["Occupancy"], errors="coerce")
+            invalid_rows = raw[["Room", "Hour", "Occupancy"]].isna().any(axis=1)
+            if invalid_rows.any():
+                st.warning(f"Skipped {int(invalid_rows.sum())} CSV row(s) with missing or invalid values.")
+                raw = raw.loc[~invalid_rows]
+            if raw.empty:
+                st.error("The CSV has no valid occupancy rows to analyze.")
                 return
-            raw["Hour"] = pd.to_numeric(raw["Hour"], errors="coerce")
-            raw["Occupancy"] = pd.to_numeric(raw["Occupancy"], errors="coerce")
-            raw = raw.dropna(subset=["Room", "Hour", "Occupancy"])
-            raw["Room"] = raw["Room"].astype(str).str.strip()
             pv = raw.pivot_table(index="Room", columns="Hour", values="Occupancy", aggfunc="mean")
             pv = pv.reindex(index=names, columns=HOURS)
             missing_rooms = [r for r in names if pv.loc[r].isna().all()]
@@ -180,7 +197,7 @@ def main():
             if pv.drop(index=missing_rooms).isna().any().any():
                 st.warning("Some hours (8 to 17) are missing in the CSV. They are filled with that room's average.")
             pv = pv.apply(lambda r: r.fillna(r.mean() if r.notna().any() else 60), axis=1)
-            occ = pv.to_numpy().clip(0, 100)
+            occ = pv.to_numpy(dtype=float).clip(0, 100)
 
     # ---- manual override for the selected hour (capacity-based)
     st.subheader("2. Estimate for one selected hour")
@@ -289,7 +306,7 @@ def main():
             total += saved
             st.markdown(f"**{r}**: simulated cost avoided Rs {saved:,.2f}")
             if log:
-                st.dataframe(pd.DataFrame(log, columns=["Time", "Action", "Saved so far (Rs)"]),
+                st.dataframe(pd.DataFrame(log, columns=["Time", "Action", "Modeled cost (Rs)"]),
                              hide_index=True)
             else:
                 st.caption("No action triggered.")
